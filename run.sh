@@ -3,10 +3,10 @@ set -euo pipefail
 
 # -------------------------
 # 使い方
-#   ./toban_curl.sh        受付日の min ～ max をすべて取得
-#   ./toban_curl.sh 10     最大 10 日分だけ取得
+#   ./toban_curl.sh        今日から 30 日後まで取得
+#   ./toban_curl.sh 10     今日から 10 日後まで取得
 # -------------------------
-LIMIT_DAYS="${1:-}"
+DAYS="${1:-30}"
 
 BASE="https://www.iryou.teikyouseido.mhlw.go.jp/znk-web/juminkanja"
 DIR="./output"
@@ -41,49 +41,42 @@ curl -sS -G -b "$COOKIE" -c "$COOKIE" \
 echo "[INFO] AJAX 応答: $(head -c 200 ajax.json)"
 sleep 1
 
-# -------------------------
-# 当番医一覧を開き、日付入力欄の min / max を取得
-# -------------------------
+# 当番医一覧を開く（ブラウザと同じ遷移）
 curl -sSL -b "$COOKIE" -c "$COOKIE" \
   -e "$BASE/S2700/initialize" \
   "$BASE/S2720/initialize" -o first.html
 
-MIN=$(grep -oP 'id="specifyDate"[^>]*\smin="\K[^"]+' first.html | head -1 || true)
-MAX=$(grep -oP 'id="specifyDate"[^>]*\smax="\K[^"]+' first.html | head -1 || true)
+# -------------------------
+# 1日分を取得して out に保存。resultList が空なら失敗(1)を返す
+#   $1: 取得する日付  $2: searchDate  $3: 出力ファイル
+# -------------------------
+fetch_day() {
+  local ds="$1" sd="$2" out="$3"
+  local url="$BASE/S2720/search?specifyDate=${ds}&selectDate=${ds}&searchDate=${sd}"
+  curl -sSL -b "$COOKIE" -c "$COOKIE" -e "$BASE/S2720/initialize" "$url" \
+    | hxclean | hxnormalize -x | hxselect 'div.resultList' > "$out" || true
+  [[ -s "$out" ]]
+}
 
-if [[ -z "$MIN" || -z "$MAX" ]]; then
-  echo "[WARN] min/max を取得できなかったので 今日 ～ 30日後 にします"
-  MIN="$TODAY"
-  MAX=$(date -d "+30 days" +%F)
-fi
-
-# 日数の上限が指定されていれば、その範囲に絞る
-if [[ -n "$LIMIT_DAYS" ]]; then
-  LIMIT_END=$(date -d "$MIN +$((LIMIT_DAYS - 1)) days" +%F)
-  if [[ "$LIMIT_END" < "$MAX" ]]; then
-    MAX="$LIMIT_END"
-  fi
-fi
-
-echo "[INFO] 対象期間: $MIN ～ $MAX"
+echo "[INFO] 対象期間: $TODAY ～ $(date -d "$TODAY +$DAYS days" +%F)"
 
 # -------------------------
-# 日付ごとに取得（GET のみ）
+# 今日から DAYS 日後まで取得（GET のみ）
+# searchDate は「直前に表示した日付」（初回は今日）を指定する
 # -------------------------
-cur="$MIN"
-while [[ ! "$cur" > "$MAX" ]]; do
-  ymd="${cur//-/}"
-  url="$BASE/S2720/search?specifyDate=${cur}&selectDate=${cur}&searchDate=${MIN}"
+prev="$TODAY"
+for ((i = 0; i <= DAYS; i++)); do
+  ds=$(date -d "$TODAY +$i days" +%F)
+  ymd="${ds//-/}"
+  out="${DIR}/${ymd}.html"
 
-  echo "[INFO] 取得中: $cur → ${DIR}/${ymd}.html"
-  curl -sSL -b "$COOKIE" -e "$BASE/S2720/initialize" "$url" \
-    | hxclean | hxnormalize -x | hxselect 'div.resultList' > "${DIR}/${ymd}.html" || true
+  echo "[INFO] 取得中: $ds → $out"
 
-  if [[ ! -s "${DIR}/${ymd}.html" ]]; then
-    echo "[WARN] ${cur} は resultList が空でした（検索条件が無効の可能性）"
+  if ! fetch_day "$ds" "$prev" "$out"; then
+    echo "[WARN] $ds は resultList が空でした (searchDate=$prev)"
   fi
 
-  cur=$(date -d "$cur +1 day" +%F)
+  prev="$ds"
   sleep 1
 done
 
