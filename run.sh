@@ -1,14 +1,10 @@
-
 #!/usr/bin/env bash
 set -euo pipefail
 
 # -------------------------
-# 使い方
-#   ./toban_curl.sh        今日から30日後まで取得
-#   ./toban_curl.sh 10     今日から10日後まで取得
+# 取得日数（デフォルト 10）
 # -------------------------
-
-DAYS="${1:-30}"
+DAYS="${1:-10}"
 
 BASE="https://www.iryou.teikyouseido.mhlw.go.jp/znk-web/juminkanja"
 DIR="./output"
@@ -16,34 +12,29 @@ COOKIE="cookie.txt"
 CITY="202"
 
 TODAY=$(date +%F)
+TODAY_YMD=$(date +%Y%m%d)
 
 mkdir -p "$DIR"
 
-# -------------------------
-# Cookie初期化・都道府県選択
-# -------------------------
-echo "[INFO] 都道府県選択..."
+# 依存コマンドの確認（hxclean / hxnormalize / hxselect を使う場合）
+for cmd in curl hxclean hxnormalize hxselect; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "[ERROR] 必要なコマンドが見つかりません: $cmd" >&2
+    exit 1
+  fi
+done
 
+echo "[INFO] Cookie 初期化中..."
 curl -sSL -c "$COOKIE" \
   "$BASE/S2310/initialize?pref=38" \
   -o /dev/null
-
-# -------------------------
-# 地域選択画面
-# -------------------------
-echo "[INFO] 地域選択画面..."
 
 curl -sSL -b "$COOKIE" -c "$COOKIE" \
   "$BASE/S2700/initialize" \
   -o /dev/null
 
-# -------------------------
-# 検索条件をセッションに保存
-# -------------------------
-echo "[INFO] 検索条件設定（市区町村コード: $CITY）..."
-
-curl -sS -G \
-  -b "$COOKIE" -c "$COOKIE" \
+echo "[INFO] 検索実行中（市区町村: ${CITY}, 基準日: ${TODAY}）..."
+curl -sS -G -b "$COOKIE" -c "$COOKIE" \
   -H "Accept: application/json, text/javascript, */*; q=0.01" \
   -H "Content-Type: application/json" \
   -H "ajaxFlag: true" \
@@ -54,47 +45,35 @@ curl -sS -G \
   "$BASE/S2700/search" \
   -o /dev/null
 
-# -------------------------
-# 当番医一覧画面を初期化
-# -------------------------
-echo "[INFO] 当番医一覧画面..."
-
-curl -sSL \
-  -b "$COOKIE" -c "$COOKIE" \
+# 初期一覧（当日分）を取得して抽出
+echo "[INFO] 取得中: ${TODAY_YMD} → ${DIR}/${TODAY_YMD}.html"
+curl -sSL -b "$COOKIE" -c "$COOKIE" \
   -e "$BASE/S2700/initialize" \
   "$BASE/S2720/initialize" \
-  -o /dev/null
+  | hxclean | hxnormalize -x | hxselect -s '\n' 'div.resultList' \
+  > "${DIR}/${TODAY_YMD}.html"
+
+sleep 1
 
 # -------------------------
-# 取得期間
+# 翌日〜DAYS日分ループ
 # -------------------------
-END_DATE=$(date -d "$TODAY +$DAYS days" +%F)
+echo "[INFO] データ取得開始...（${DAYS}日分）"
 
-echo "[INFO] 対象期間: $TODAY ～ $END_DATE"
+for i in $(seq 1 "$DAYS"); do
+  target_date=$(date -d "+${i} day" +%F)
+  ymd=$(date -d "+${i} day" +%Y%m%d)
 
-# -------------------------
-# 日付ごとにHTMLを取得
-# -------------------------
-prev="$TODAY"
+  url="${BASE}/S2720/search?specifyDate=${target_date}&selectDate=${target_date}&searchDate=${TODAY}"
 
-for ((i = 0; i <= DAYS; i++)); do
-
-  ds=$(date -d "$TODAY +$i days" +%F)
-  ymd="${ds//-/}"
-  out="${DIR}/${ymd}.html"
-
-  echo "[INFO] 取得中: $ds → $out"
-
-  curl -sSL \
-    -b "$COOKIE" -c "$COOKIE" \
+  echo "[INFO] 取得中: ${ymd} → ${DIR}/${ymd}.html"
+  curl -sSL -b "$COOKIE" -c "$COOKIE" \
     -e "$BASE/S2720/initialize" \
-    "$BASE/S2720/search?specifyDate=${ds}&selectDate=${ds}&searchDate=${prev}" \
-    -o "$out"
-
-  prev="$ds"
+    "$url" \
+    | hxclean | hxnormalize -x | hxselect -s '\n' 'div.resultList' \
+    > "${DIR}/${ymd}.html"
 
   sleep 1
-
 done
 
 echo "[INFO] 完了しました。"
