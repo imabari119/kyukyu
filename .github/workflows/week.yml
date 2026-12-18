@@ -19,7 +19,7 @@ jobs:
         run: sudo apt update && sudo apt install -y jq html-xml-utils
 
       - name: Make script executable
-        run: chmod +x run.sh
+        run: chmod +x run.sh 7
 
       - name: Run script
         run: ./run.sh
